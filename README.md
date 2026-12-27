@@ -1,6 +1,6 @@
 # bot-assets-x92-storage
 
-Wizard101 spell card images used by SeanBot, stored by school folder.
+Wizard101 spell card images
 
 ## Check for and fetch missing spell images
 
