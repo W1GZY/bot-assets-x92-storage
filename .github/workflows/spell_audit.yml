@@ -1,0 +1,125 @@
+name: Spell asset audit
+
+on:
+  schedule:
+    # Every Monday at 14:00 UTC.
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: spell-asset-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Audit spell images
+        run: |
+          set -euo pipefail
+          python tools/sync_spell_images.py audit --categories all \
+            --json "$RUNNER_TEMP/missing.json" | tee "$RUNNER_TEMP/audit.txt"
+          cat "$RUNNER_TEMP/audit.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare issue and pull request
+        id: report
+        run: |
+          set -euo pipefail
+          python tools/spell_audit_issue.py \
+            --report "$RUNNER_TEMP/missing.json" \
+            --body-file "$RUNNER_TEMP/issue-body.md" \
+            --pr-body-file "$RUNNER_TEMP/pr-body.md" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Download missing images
+        if: steps.report.outputs.total_missing != '0'
+        run: |
+          set -euo pipefail
+          python tools/sync_spell_images.py download --categories all --only all \
+            | tee "$RUNNER_TEMP/download.txt"
+          cat "$RUNNER_TEMP/download.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check for downloaded changes
+        id: changes
+        run: |
+          set -euo pipefail
+          changed="$(git status --porcelain --untracked-files=all -- spells)"
+          if [ -n "$changed" ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$changed" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or update pull request
+        if: steps.changes.outputs.has_changes == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_BRANCH: spell-audit/auto-sync
+          PR_TITLE: ${{ steps.report.outputs.pr_title }}
+          PR_LABEL: spell-sync
+        run: |
+          set -euo pipefail
+          gh label create "$PR_LABEL" \
+            --color "0E8A16" \
+            --description "Automated spell image sync pull requests" \
+            --force
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$PR_BRANCH"
+          git add spells
+          git commit -m "$PR_TITLE"
+          existing="$(gh pr list --state open --head "$PR_BRANCH" \
+            --json number --jq '.[0].number // empty')"
+          base_branch="$(gh repo view --json defaultBranchRef \
+            --jq '.defaultBranchRef.name')"
+          git push --force origin "$PR_BRANCH"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "$PR_TITLE" \
+              --body-file "$RUNNER_TEMP/pr-body.md"
+            echo "Updated pull request #$existing" >> "$GITHUB_STEP_SUMMARY"
+          else
+            pr_url="$(gh pr create --base "$base_branch" --head "$PR_BRANCH" \
+              --title "$PR_TITLE" --body-file "$RUNNER_TEMP/pr-body.md" \
+              --label "$PR_LABEL")"
+            echo "Opened pull request: $pr_url" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Create or update issue
+        if: steps.report.outputs.has_missing == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_TITLE: ${{ steps.report.outputs.title }}
+          ISSUE_LABEL: spell-audit
+        run: |
+          set -euo pipefail
+          gh label create "$ISSUE_LABEL" \
+            --color "FBCA04" \
+            --description "Missing spell images from the latest Wizard101 update" \
+            --force
+          existing="$(gh issue list --state open --label "$ISSUE_LABEL" \
+            --limit 1 --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --title "$ISSUE_TITLE" \
+              --body-file "$RUNNER_TEMP/issue-body.md"
+            echo "Updated issue #$existing" >> "$GITHUB_STEP_SUMMARY"
+          else
+            gh issue create --title "$ISSUE_TITLE" \
+              --body-file "$RUNNER_TEMP/issue-body.md" --label "$ISSUE_LABEL"
+          fi
