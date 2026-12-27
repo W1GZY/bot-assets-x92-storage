@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Audit spell images
+      - name: Audit spell, Treasure Card and Item Card images
         run: |
           set -euo pipefail
           python tools/sync_spell_images.py audit --categories all \
@@ -45,7 +45,7 @@ jobs:
             --pr-body-file "$RUNNER_TEMP/pr-body.md" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Download missing images
+      - name: Download missing spell, Treasure Card and Item Card images
         if: steps.report.outputs.total_missing != '0'
         run: |
           set -euo pipefail
@@ -111,7 +111,7 @@ jobs:
           set -euo pipefail
           gh label create "$ISSUE_LABEL" \
             --color "FBCA04" \
-            --description "Missing spell images from the latest Wizard101 update" \
+            --description "Missing spell, Treasure Card and Item Card images from the latest Wizard101 update" \
             --force
           existing="$(gh issue list --state open --label "$ISSUE_LABEL" \
             --limit 1 --json number --jq '.[0].number // empty')"
